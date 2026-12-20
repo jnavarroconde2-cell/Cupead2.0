@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#17151a">
+<link rel="icon" href="data:,">
+<title>Starling &amp; The Midnight Menagerie — Noche de Estrellas</title>
+<style>
+:root{color-scheme:dark;--cream:#f6e8c8;--ink:#17151a;--red:#e95042;--gold:#f2bd59;--mint:#84d5a5}
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#141318;color:var(--cream);font-family:Georgia,"Times New Roman",serif;touch-action:none}
+body{display:grid;place-items:center}
+#shell{position:relative;width:min(100vw,177.78vh);height:min(100vh,56.25vw);aspect-ratio:16/9;background:#211e25;border:clamp(3px,.7vw,9px) solid #d5bd8d;box-shadow:0 0 0 4px #302830,0 16px 60px #000b;overflow:hidden}
+canvas{width:100%;height:100%;display:block;touch-action:none}
+#grain{position:absolute;inset:0;pointer-events:none;opacity:.10;background-image:url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.5'/%3E%3C/svg%3E");mix-blend-mode:screen}
+#mobile{display:none;position:absolute;inset:0;pointer-events:none}
+#stick{position:absolute;left:3%;bottom:5%;width:clamp(94px,18vw,150px);height:clamp(94px,18vw,150px);border:3px solid #f6e8c8aa;border-radius:50%;background:#17151a8c;pointer-events:auto;touch-action:none}
+#nub{position:absolute;width:40%;height:40%;left:30%;top:30%;border-radius:50%;border:3px solid var(--cream);background:#5b514abf;pointer-events:none}
+#buttons{position:absolute;right:3%;bottom:5%;display:grid;grid-template-columns:repeat(2,clamp(58px,11vw,86px));gap:7px;pointer-events:auto}
+.touch{height:clamp(54px,10vw,76px);border:3px solid #f6e8c8dd;border-radius:22px;background:#17151ac9;color:#fff1cf;font:900 clamp(10px,2vw,14px) Georgia,serif;text-shadow:0 2px #000;box-shadow:inset 0 0 0 2px #17151a,0 4px 0 #111;touch-action:none;user-select:none;-webkit-user-select:none}
+.touch.fire{background:#a4322dce}.touch.dash{background:#267d78ce}.touch.pressed{transform:translateY(3px);filter:brightness(1.35)}
+@media(pointer:coarse),(max-width:760px){#mobile{display:block}}
+@media(orientation:portrait) and (max-width:760px){#shell{width:100vw;height:56.25vw;max-height:100vh}}
+</style>
+</head>
+<body>
+<main id="shell" aria-label="Starling y la colección de medianoche">
+<canvas id="game" width="960" height="540" aria-label="Aventura de plataformas"></canvas><div id="grain"></div>
+<div id="mobile" aria-label="Controles táctiles">
+  <div id="stick" aria-label="Joystick"><div id="nub"></div></div>
+  <div id="buttons">
+    <button class="touch" data-action="jump">SALTAR</button><button class="touch fire" data-action="fire">DISPARAR</button>
+    <button class="touch dash" data-action="dash">DASH</button><button class="touch" data-action="interact">USAR</button>
+  </div>
+</div>
+</main>
+<script>
+(() => {
+"use strict";
+// ── Lienzo, escala lógica y utilidades ──────────────────────────────────────
+const canvas=document.querySelector("#game"),ctx=canvas.getContext("2d"),W=960,H=540;
+const floorY=438,worldW=6700,zoneW=950;
+const palette={ink:"#211d25",paper:"#f5e8ca",red:"#e85142",gold:"#f3bd59",teal:"#56b9a5",blue:"#5d86b9",violet:"#a976b8",white:"#fff8e9"};
+const keys=Object.create(null),clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),rand=(a,b)=>a+Math.random()*(b-a);
+const hit=(a,b)=>a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;
+function roundRect(x,y,w,h,r,fill,stroke,lw=3){ctx.beginPath();ctx.roundRect(x,y,w,h,r);if(fill){ctx.fillStyle=fill;ctx.fill()}if(stroke){ctx.lineWidth=lw;ctx.strokeStyle=stroke;ctx.stroke()}}
+function text(s,x,y,size=18,color=palette.paper,align="center"){ctx.fillStyle=color;ctx.font=`900 ${size}px Georgia,serif`;ctx.textAlign=align;ctx.textBaseline="middle";ctx.fillText(s,x,y)}
+const zoneNames=["Pueblo de los Faroles","Bosque de Tinta","Ruinas del Reloj","Puente de Cuerdas","Desierto de Ceniza","Fábrica Dormida","Arena del Rey"];
+const zoneColors=[["#344251","#ae8065"],["#202d35","#668062"],["#262431","#806255"],["#35434a","#839082"],["#52423c","#b38a57"],["#263c3c","#718071"],["#29253b","#71536f"]];
+
+// ── Guardado persistente ────────────────────────────────────────────────────
+const saveKey="starlingMidnightV2";
+const freshSave=()=>({coins:0,maxHp:3,upgrades:{triple:false,homing:false,charged:false,double:false,dash:false},lanterns:[],bosses:[],defeatedEnemies:[],collectedCoins:[],drops:[],quest:0,lastLantern:270,deaths:0,time:0,metShop:false,missionCoins:0,secretCoins:[]});
+let save;
+try{save=Object.assign(freshSave(),JSON.parse(localStorage.getItem(saveKey)||"{}"));save.upgrades=Object.assign(freshSave().upgrades,save.upgrades||{});save.lanterns=save.lanterns||[];save.bosses=save.bosses||[];save.secretCoins=save.secretCoins||[];save.defeatedEnemies=save.defeatedEnemies||[];save.collectedCoins=save.collectedCoins||[];save.drops=save.drops||[];}catch{save=freshSave()}
+function persist(){try{localStorage.setItem(saveKey,JSON.stringify(save))}catch(e){console.warn("No se pudo guardar el progreso local:",e)}}
+function freshRun(){save=freshSave();persist();beginGame()}
+
+// ── Protagonista y entidades finitas del mundo ──────────────────────────────
+let state="menu",player=null,camera=0,clock=0,last=0,fireTimer=0,notice="",noticeTime=0,dialog=null,shopOpen=false,paused=false,muted=false;
+let shots=[],foeShots=[],particles=[],enemies=[],coins=[],bosses=[],joystick={x:0,y:0},audio=null,musicTimer=0;
+const platforms=[
+  {x:480,y:350,w:190,h:18},{x:780,y:300,w:130,h:18},{x:1160,y:342,w:180,h:18},
+  {x:1570,y:325,w:190,h:18},{x:1940,y:290,w:160,h:18},{x:2310,y:340,w:220,h:18},
+  {x:2940,y:315,w:200,h:18},{x:3420,y:350,w:180,h:18},{x:4050,y:300,w:220,h:18},
+  {x:4560,y:340,w:170,h:18},{x:5190,y:300,w:190,h:18},{x:5950,y:330,w:200,h:18}
+];
+const npcList=[
+ {id:"owl",x:270,name:"Olma, la tendera",color:"#c19053",lines:["¡Polvillo de estrella recién pesado!","Las buenas compras hacen volar alto."]},
+ {id:"turtle",x:430,name:"Don Musgo",color:"#65a58c",lines:["Las estrellas daban cuerda a la noche.","El Rey las guarda donde el tiempo se detuvo."]},
+ {id:"fox",x:610,name:"Tilo, el zorrito",color:"#df8751",lines:["¡Misión relámpago! Junta 15 monedas.","Los faroles del bosque guían a casa."]},
+ {id:"mole",x:810,name:"Bruna, la herrera topo",color:"#956d9f",lines:["Traigo mejoras de primera. Pulsa E otra vez para ver la tienda.","Un salto extra cambia cualquier camino."]}
+];
+const lamps=[{x:1100,on:false},{x:1480,on:false},{x:1840,on:false},{x:2350,on:false},{x:5100,on:false}];
+function makeEnemy(type,x,y=floorY-34,id){return {id,type,x,y,homeX:x,w:type==="bat"?38:36,h:type==="bat"?30:34,vx:rand(-1,1)>0?1:-1,hp:type==="robot"?4:3,maxHp:type==="robot"?4:3,baseY:y,phase:rand(0,7),cool:rand(.8,2),flash:0,alive:!save.defeatedEnemies.includes(id)}}
+function initWorld(){
+ enemies=[];
+ const placements=[["pumpkin",680],["bat",1030],["spider",1250],["ghost",1660],["robot",2020],["pumpkin",2220],["bat",2740],["ghost",3180],["robot",3650],["spider",3940],["pumpkin",4310],["bat",4720],["robot",5000],["ghost",5380],["spider",5740],["pumpkin",6100],["robot",6420]];
+ placements.forEach(([type,x],i)=>enemies.push(makeEnemy(type,x,type==="bat"?300+rand(-30,60):floorY-(type==="spider"?115:34),`enemy-${i}`)));
+ coins=[];for(let i=0;i<19;i++){const x=360+i*310;coins.push({x,y:floorY-70-(i%3)*36,r:10,taken:save.collectedCoins.includes(x),secret:i%4===0})}
+ for(const drop of save.drops)if(!save.collectedCoins.includes(drop.x))coins.push({...drop,r:9,taken:false,drop:true});
+ bosses=[
+  {id:"king",name:"El Rey Sombra",x:2760,y:210,w:150,h:178,hp:180,maxHp:180,attack:1.8,pattern:0,phase:1,active:false,done:save.bosses.includes("king"),intro:false,defeat:0},
+  {id:"snake",name:"La Serpiente Mecánica",x:5550,y:220,w:185,h:165,hp:210,maxHp:210,attack:2,pattern:0,phase:1,active:false,done:save.bosses.includes("snake"),intro:false,defeat:0}
+ ];
+}
+initWorld();
+function beginGame(){
+ state="play";paused=false;camera=0;clock=0;fireTimer=0;dialog=null;shopOpen=false;
+ player={x:save.lastLantern||130,y:floorY-48,w:35,h:48,vx:0,vy:0,face:1,hp:save.maxHp,maxHp:save.maxHp,onGround:false,jumps:0,dash:0,dashCd:0,iframes:0,anim:0,aimX:1,aimY:0,charge:0,wasCharging:false};
+ shots=[];foeShots=[];particles=[];initWorld();playTone(540,.08,"triangle");
+}
+
+// ── Audio procedural: efectos y dos motivos musicales sencillos ─────────────
+function audioCtx(){if(!audio){const AC=window.AudioContext||window.webkitAudioContext;if(AC)audio=new AC()}if(audio?.state==="suspended")audio.resume();return audio}
+function playTone(freq,duration=.09,wave="triangle",volume=.06){
+ if(muted)return;const ac=audioCtx();if(!ac)return;
+ const o=ac.createOscillator(),g=ac.createGain();o.type=wave;o.frequency.value=freq;g.gain.setValueAtTime(volume,ac.currentTime);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+duration);o.connect(g);g.connect(ac.destination);o.start();o.stop(ac.currentTime+duration);
+}
+function sfx(kind){if(kind==="shot")playTone(470,.045,"square",.025);if(kind==="jump")playTone(620,.12);if(kind==="coin"){playTone(900,.06);setTimeout(()=>playTone(1250,.09),45)}if(kind==="hurt")playTone(130,.22,"sawtooth");if(kind==="talk")playTone(350,.035,"triangle",.018);if(kind==="quest")playTone(740,.2);if(kind==="buy")playTone(540,.12);if(kind==="boss")playTone(95,.45,"sawtooth",.04)}
+function musicTick(){
+ if(state!=="play"||paused||muted)return;
+ const z=zoneAt(player?.x||0),bossNear=bosses.some(b=>Math.abs(player.x-b.x)<500&&!b.done);
+ const scale=bossNear?[110,130.81,146.83,164.81,196]:z===0?[261.63,329.63,392,329.63,293.66]:[196,233.08,261.63,220,174.61];
+ playTone(scale[Math.floor(clock*1.35)%scale.length],bossNear?.18:.12,bossNear?"triangle":"sine",bossNear?.018:.012);
+}
+setInterval(musicTick,360);
+
+// ── Teclado y controles táctiles ────────────────────────────────────────────
+function keyDown(e){
+ const k=e.key.toLowerCase();if(["arrowleft","arrowright","arrowup","arrowdown"," "].includes(k))e.preventDefault();keys[k]=true;
+ if(state==="menu"){if(k==="enter")beginGame();return}
+ if(k==="escape"||k==="p"){paused=!paused;return}
+ if(k==="m"){muted=!muted;return}
+ if(k==="e"&&!paused){interact();return}
+ if(k==="z"&&player&&!e.repeat)jump();
+}
+function keyUp(e){keys[e.key.toLowerCase()]=false}
+addEventListener("keydown",keyDown);addEventListener("keyup",keyUp);addEventListener("blur",()=>{for(const k in keys)keys[k]=false;joystick={x:0,y:0}});
+const stick=document.querySelector("#stick"),nub=document.querySelector("#nub");
+function setStick(e){const r=stick.getBoundingClientRect(),dx=(e.clientX-(r.left+r.width/2))/(r.width*.34),dy=(e.clientY-(r.top+r.height/2))/(r.height*.34);joystick.x=clamp(dx,-1,1);joystick.y=clamp(dy,-1,1);nub.style.transform=`translate(${joystick.x*40}px,${joystick.y*40}px)`;}
+stick.addEventListener("pointerdown",e=>{e.preventDefault();stick.setPointerCapture(e.pointerId);setStick(e)});
+stick.addEventListener("pointermove",e=>{if(e.buttons)setStick(e)});
+const resetStick=()=>{joystick={x:0,y:0};nub.style.transform="translate(0,0)"};
+stick.addEventListener("pointerup",resetStick);stick.addEventListener("pointercancel",resetStick);
+document.querySelectorAll(".touch").forEach(btn=>{
+ const action=btn.dataset.action;
+ const down=e=>{e.preventDefault();btn.classList.add("pressed");keys["touch_"+action]=true;if(action==="jump")jump();if(action==="dash")dash();if(action==="interact")interact();};
+ const up=e=>{e.preventDefault();btn.classList.remove("pressed");keys["touch_"+action]=false};
+ btn.addEventListener("pointerdown",down);btn.addEventListener("pointerup",up);btn.addEventListener("pointercancel",up);btn.addEventListener("pointerleave",up);
+});
+let showHow=false;
+function jump(){if(!player||paused||state!=="play")return;if(player.onGround){player.vy=-11.7;player.onGround=false;player.jumps=0;sfx("jump")}else if(save.upgrades.double&&player.jumps<1){player.vy=-10;player.jumps++;sfx("jump")}}
+function dash(){if(!player||paused||player.dashCd>0)return;player.dash=.2;player.dashCd=save.upgrades.dash?.62:.9;player.iframes=Math.max(player.iframes,.3);player.vx=player.face*(save.upgrades.dash?14:12);player.vy=0;burst(player.x+17,player.y+22,palette.teal,7)}
+
+// ── Misiones, diálogos, tenderete y activación de faroles ───────────────────
+const questText=["Habla con Olma, la tendera","Recoge 15 monedas","Enciende los 3 faroles del bosque","Vence al Rey Sombra","Cruza el puente de cuerdas","Repara el generador de la fábrica","Vence a la Serpiente Mecánica"];
+function setNotice(s){notice=s;noticeTime=3.2}
+function updateQuest(){
+ const before=save.quest;
+ if(save.quest===0&&save.metShop)save.quest=1;
+ if(save.quest===1&&save.missionCoins>=15)save.quest=2;
+ if(save.quest===2&&lamps.slice(0,3).every(l=>save.lanterns.includes(l.x)))save.quest=3;
+ if(save.quest===3&&save.bosses.includes("king"))save.quest=4;
+ if(save.quest===4&&player.x>zoneW*4+40)save.quest=5;
+ if(save.quest===5&&player.x>zoneW*5+480)save.quest=6;
+ if(save.quest===6&&save.bosses.includes("snake")){save.quest=7;state="victory"}
+ if(before!==save.quest){setNotice(save.quest>=7?"¡Estrellas recuperadas!":`Objetivo actualizado: ${questText[save.quest]}`);sfx("quest");persist()}
+}
+function speak(npc){
+ dialog={name:npc.name,full:npc.lines[Math.floor(clock)%npc.lines.length],shown:0,time:0};sfx("talk");
+ if(npc.id==="owl"){save.metShop=true;updateQuest();persist()}
+}
+function interact(){
+ if(!player||paused||state!=="play")return;
+ if(dialog){if(dialog.shown<dialog.full.length)dialog.shown=dialog.full.length;else dialog=null;return}
+ if(shopOpen){shopOpen=false;return}
+ const npc=npcList.find(n=>Math.abs(n.x-(player.x+player.w/2))<90);
+ if(npc){if(npc.id==="mole"&&save.metShop){shopOpen=true;sfx("talk")}else speak(npc);return}
+ const bossNear=bosses.find(b=>Math.abs(b.x-player.x)<150&&!b.done);
+ if(bossNear){bossNear.active=true;if(!bossNear.intro){bossNear.intro=true;dialog={name:bossNear.name,full:bossNear.id==="king"?"El reloj ya no marca tu hora, pequeño viajero.":"¡Chispa, engranaje, mordisco! ¡Todo mío!",shown:0,time:0};sfx("boss")}return}
+ const lamp=lamps.find(l=>Math.abs(l.x-player.x)<70);
+ if(lamp){if(!save.lanterns.includes(lamp.x)){save.lanterns.push(lamp.x);lamp.on=true;setNotice("Farol encendido · punto de guardado");sfx("quest")}save.lastLantern=lamp.x;persist();return}
+ if(player.x>zoneW*5+400&&player.x<zoneW*5+560&&save.quest===5){setNotice("Generador reparado; la Fábrica despierta.");save.quest=6;sfx("quest");persist();updateQuest();return}
+ const coin=coins.find(c=>!c.taken&&Math.abs(c.x-player.x)<58);
+ if(coin){coin.taken=true;save.coins++;save.missionCoins++;save.collectedCoins.push(coin.x);if(coin.secret)save.secretCoins.push(coin.x);sfx("coin");updateQuest();persist();return}
+ setNotice("No hay nada que usar aquí.");
+}
+const goods=[
+ {id:"heart",label:"Corazón extra",price:18,desc:"+1 corazón máximo (hasta 5)"},
+ {id:"triple",label:"Disparo triple",price:24,desc:"Tres proyectiles en abanico"},
+ {id:"double",label:"Doble salto",price:30,desc:"Un salto adicional en el aire"},
+ {id:"dash",label:"Dash mejorado",price:22,desc:"Más distancia y recarga rápida"},
+ {id:"potion",label:"Tónico de menta",price:12,desc:"Restaura todos los corazones"},
+ {id:"homing",label:"Chispa rastreadora",price:28,desc:"Disparo débil que busca enemigos"},
+ {id:"charged",label:"Rayo cargado",price:32,desc:"Mantén X; atraviesa enemigos"}
+];
+function buy(item){
+ if(item.id==="heart"&&save.maxHp>=5){setNotice("Ya alcanzaste el máximo de corazones.");return}
+ if(item.id!=="potion"&&item.id!=="heart"&&save.upgrades[item.id]){setNotice("Esa mejora ya está equipada.");return}
+ if(save.coins<item.price){setNotice(`Te faltan monedas · cuesta ${item.price}.`);return}
+ save.coins-=item.price;
+ if(item.id==="heart"){save.maxHp++;if(player.hp<player.maxHp)player.hp++;player.maxHp=save.maxHp}
+ else if(item.id==="potion")player.hp=player.maxHp;
+ else save.upgrades[item.id]=true;
+ sfx("buy");setNotice(`${item.label}: ¡a disfrutarlo!`);persist();
+}
+
+// ── Combate, ocho direcciones, daño, monedas y jefes ────────────────────────
+function burst(x,y,color,n=10){for(let i=0;i<n;i++){const a=rand(0,Math.PI*2),s=rand(1,4);particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:rand(.25,.7),max:.7,color,r:rand(2,4)})}}
+function aimVector(){
+ let ax=(keys.arrowright||keys.d?1:0)-(keys.arrowleft||keys.a?1:0)+joystick.x;
+ let ay=(keys.arrowdown||keys.s?1:0)-(keys.arrowup||keys.w?1:0)+joystick.y;
+ if(Math.abs(ax)+Math.abs(ay)<.25){ax=player.face;ay=0}
+ const l=Math.hypot(ax,ay)||1;return{x:ax/l,y:ay/l};
+}
+function firePlayer(charged=false){
+ const a=aimVector(),speed=10,damage=charged?5:1;
+ const count=save.upgrades.triple&&!charged?3:1;
+ for(let i=0;i<count;i++){const spread=count===3?(i-1)*.18:0,c=Math.cos(spread),s=Math.sin(spread),vx=(a.x*c-a.y*s)*speed,vy=(a.x*s+a.y*c)*speed;
+ shots.push({x:player.x+17,y:player.y+23,vx,vy,r:charged?8:5,life:1.25,damage,charged,hitTargets:new Set(),homing:save.upgrades.homing&&!charged})}
+ sfx("shot");
+}
+function hurtPlayer(sourceX){
+ if(player.iframes>0||player.dash>0)return;
+ player.hp--;player.iframes=1;player.vx=player.x<sourceX?-6:6;player.vy=-4;burst(player.x+17,player.y+20,palette.red,13);sfx("hurt");
+ if(player.hp<=0){save.deaths++;save.coins=Math.max(0,save.coins-5);player.x=save.lastLantern;player.y=floorY-player.h;player.hp=player.maxHp;player.vx=player.vy=0;player.iframes=2;camera=clamp(player.x-W*.36,0,worldW-W);state="play";setNotice("¡Vuelve al farol! Perdiste 5 monedas.");persist()}
+}
+function bossAttack(b){
+ b.phase=b.hp<b.maxHp*.42?2:1;b.pattern=(b.pattern+1)%3;
+ const px=player.x+17,py=player.y+20,dx=px-(b.x+b.w/2),dy=py-(b.y+b.h/2),len=Math.hypot(dx,dy)||1;
+ if(b.id==="king"){
+  if(b.pattern===0){const n=b.phase===2?10:1;for(let i=0;i<n;i++){const a=n===1?Math.atan2(dy,dx):i*Math.PI*2/n+clock;foeShots.push({x:b.x+25,y:b.y+105,r:12,vx:n===1?Math.cos(a)*4:Math.cos(a)*3.2,vy:n===1?Math.sin(a)*4:Math.sin(a)*3.2,type:"orb",life:6})}}
+  else if(b.pattern===1){for(let i=-1;i<=1;i++)foeShots.push({x:b.x,y:b.y+80,r:11,vx:-4.3,vy:i*1.8,type:"orb",life:4})}
+  else for(let i=0;i<5;i++)foeShots.push({x:b.x+20,y:b.y+110,r:10,vx:-3.2,vy:-5+i*2.5,type:"orb",life:4});
+ }else{
+  const n=b.phase===2?5:3;
+  for(let i=0;i<n;i++)foeShots.push({x:b.x,y:b.y+85,r:12,vx:-5.2,vy:(i-(n-1)/2)*1.25+Math.sin(clock*4+i),type:"flame",life:4,age:0,seed:i});
+ }
+}
+function updateBosses(dt){
+ for(const b of bosses){
+  if(b.done){b.defeat=Math.min(1,b.defeat+dt);continue}
+  if(!b.active||Math.abs(player.x-b.x)>340)continue;
+  b.y=(b.id==="king"?210:190)+Math.sin(clock*(b.id==="king"?1.5:2.1))*45;
+  if(!b.intro){b.intro=true;dialog={name:b.name,full:b.id==="king"?"El reloj ya no marca tu hora, pequeño viajero.":"¡Chispa, engranaje, mordisco! ¡Todo mío!",shown:0,time:0};sfx("boss")}
+  b.attack-=dt;if(b.attack<=0){bossAttack(b);b.attack=b.phase===2?.62:1.25}
+  if(hit(player,b))hurtPlayer(b.x+b.w/2);
+  for(const s of shots)if(!s.dead&&!s.hitTargets.has(b.id)&&hit({x:s.x-s.r,y:s.y-s.r,w:s.r*2,h:s.r*2},b)){s.hitTargets.add(b.id);if(!s.charged)s.dead=true;b.hp-=s.damage;burst(s.x,s.y,palette.gold,3)}
+  if(b.hp<=0){b.hp=0;b.done=true;b.active=false;b.defeat=0;save.bosses.push(b.id);if(b.id==="king"){setNotice("¡El puente de cuerdas ya está abierto!");}else setNotice("¡La noche vuelve a brillar!");sfx("quest");persist();updateQuest()}
+ }
+}
+function activeEnemies(){return enemies.filter(e=>e.alive&&Math.abs(e.x-player.x)<850)}
+function updateEnemies(dt){
+ for(const e of activeEnemies()){
+  e.flash=Math.max(0,e.flash-dt);e.phase+=dt*3;e.cool-=dt;
+  const dist=player.x-e.x,near=Math.abs(dist)<270;
+  if(e.type==="bat"){e.x+=Math.sign(dist||e.vx)*(near?1.05:.45);e.y=e.baseY+Math.sin(e.phase*1.8)*32}
+  else if(e.type==="ghost"){e.x+=Math.sign(dist||e.vx)*.48;e.y=e.baseY+Math.sin(e.phase)*20}
+  else if(e.type==="spider"){e.y=e.baseY+Math.sin(e.phase)*16}
+  else {e.x+=e.vx*(near?1.05:.62);if(near)e.vx=Math.sign(dist||e.vx);if(e.x<e.homeX-115||e.x>e.homeX+115)e.vx*=-1}
+  if(e.type==="pumpkin")e.y=e.baseY-Math.max(0,Math.sin(e.phase*2))*18;
+  if(e.type==="robot"&&near&&e.cool<=0){foeShots.push({x:e.x,y:e.y+12,r:8,vx:Math.sign(dist)*-4,vy:0,type:"gear",life:3});e.cool=1.7}
+  if(hit(player,e))hurtPlayer(e.x+e.w/2);
+  for(const s of shots)if(!s.dead&&!s.hitTargets.has(e.id)&&hit({x:s.x-s.r,y:s.y-s.r,w:s.r*2,h:s.r*2},e)){s.hitTargets.add(e.id);if(!s.charged)s.dead=true;e.hp-=s.damage;e.flash=.16;if(e.hp<=0){e.alive=false;save.defeatedEnemies.push(e.id);const dropX=Math.round(e.x+e.w/2),drop={x:dropX,y:e.y};if(!save.collectedCoins.includes(dropX)){save.drops.push(drop);coins.push({...drop,r:9,taken:false,drop:true})}persist();burst(e.x,e.y,palette.gold,9)}}
+ }
+}
+function updateShots(dt){
+ for(const s of shots){s.life-=dt;
+  if(s.homing){const target=activeEnemies().find(e=>Math.abs(e.x-s.x)<250);if(target){const dx=target.x-s.x,dy=target.y-s.y,l=Math.hypot(dx,dy)||1;s.vx+=dx/l*.12;s.vy+=dy/l*.12;const v=Math.hypot(s.vx,s.vy)||1;s.vx=s.vx/v*8;s.vy=s.vy/v*8}}
+  s.x+=s.vx;s.y+=s.vy;
+ }
+ shots=shots.filter(s=>s.life>0&&!s.dead&&s.x>camera-70&&s.x<camera+W+70);
+ for(const s of foeShots){s.life-=dt;s.x+=s.vx;s.y+=s.vy;if(s.type==="orb"&&s.y+s.r>floorY){s.y=floorY-s.r;s.vy=-Math.abs(s.vy)*.8}if(s.type==="flame"){s.age+=dt;s.y+=Math.sin(s.age*6+s.seed)*1.5}if(hit(player,{x:s.x-s.r,y:s.y-s.r,w:s.r*2,h:s.r*2}))hurtPlayer(s.x)}
+ foeShots=foeShots.filter(s=>s.life>0&&s.x>camera-100&&s.x<camera+W+100&&s.y>-50&&s.y<H+100);
+}
+
+// ── Física y progresión por el mapa horizontal ─────────────────────────────
+function zoneAt(x){return clamp(Math.floor(x/zoneW),0,6)}
+function update(dt){
+ if(state!=="play"||paused)return;
+ clock+=dt;save.time+=dt;
+ const p=player;p.anim+=dt*9;p.iframes=Math.max(0,p.iframes-dt);p.dash=Math.max(0,p.dash-dt);p.dashCd=Math.max(0,p.dashCd-dt);
+ const crouch=(keys.arrowdown||keys.s)&&p.onGround;
+ if(crouch&&p.h===48){p.y+=16;p.h=32}else if(!crouch&&p.h===32){p.y-=16;p.h=48}
+ const l=keys.arrowleft||keys.a,r=keys.arrowright||keys.d,run=keys.shift||keys["touch_run"]||Math.abs(joystick.x)>.72,mx=clamp((r?1:0)-(l?1:0)+joystick.x,-1,1);
+ if(p.dash<=0){p.vx+=mx*(run?1.05:.62);if(Math.abs(mx)<.1)p.vx*=.79;p.vx=clamp(p.vx,-(run?7.2:4.7),run?7.2:4.7);
+  const aim=aimVector();if(Math.abs(aim.x)>.25)p.face=Math.sign(aim.x);
+  if(keys.c||keys["touch_dash"]){keys.c=false;keys["touch_dash"]=false;dash()}
+ }else p.vy=0;
+ const ay=(keys.arrowup||keys.w?1:0)-(keys.arrowdown||keys.s?1:0)+(-joystick.y);
+ if(Math.abs(ay)>.35){p.aimY=clamp(ay,-1,1);if(Math.abs(joystick.x)+Math.abs(joystick.y)>.3)p.aimX=joystick.x}
+ p.x+=p.vx;p.x=clamp(p.x,12,worldW-p.w-12);p.vy+=.56;p.vy=Math.min(p.vy,12);p.y+=p.vy;p.onGround=false;
+ let support=floorY;
+ for(const plat of platforms)if(p.x+p.w>plat.x&&p.x<plat.x+plat.w&&p.y+p.h<=plat.y+15&&p.y+p.h+p.vy>=plat.y)support=Math.min(support,plat.y);
+ if(p.y+p.h>=support){p.y=support-p.h;p.vy=0;if(!p.onGround)p.jumps=0;p.onGround=true}
+ // El puente roto impide cruzar hasta que cae el Rey Sombra.
+ const bridgeL=zoneW*3.48,bridgeR=zoneW*4.05;
+ if(!save.bosses.includes("king")&&p.x>bridgeL&&p.x<bridgeR){p.x=bridgeL-p.w;p.vx=0;setNotice("El puente está roto. Derrota al Rey Sombra primero.");}
+ if(keys[" "]&&p.onGround){keys[" "]=false;jump()}
+ const firing=keys.x||keys["touch_fire"];
+ if(save.upgrades.charged&&firing){p.charge+=dt;p.wasCharging=true}
+ else if(save.upgrades.charged&&p.wasCharging){firePlayer(p.charge>.45);p.charge=0;p.wasCharging=false;fireTimer=.22}
+ else if(firing&&fireTimer<=0){firePlayer(false);fireTimer=save.upgrades.triple?.22:.16}
+ fireTimer=Math.max(0,fireTimer-dt);
+ camera+=(clamp(p.x-W*.38,0,worldW-W)-camera)*Math.min(1,dt*5);
+ updateEnemies(dt);updateBosses(dt);updateShots(dt);
+ for(const c of coins)if(!c.taken&&Math.abs(c.x-p.x)<36&&Math.abs(c.y-p.y)<55){c.taken=true;save.coins++;save.missionCoins++;save.collectedCoins.push(c.x);if(c.secret)save.secretCoins.push(c.x);sfx("coin");updateQuest();persist()}
+ for(const q of particles){q.x+=q.vx;q.y+=q.vy;q.vy+=.12;q.life-=dt}particles=particles.filter(q=>q.life>0);
+ if(dialog){dialog.time+=dt;dialog.shown=Math.min(dialog.full.length,Math.floor(dialog.time*38))}
+ noticeTime=Math.max(0,noticeTime-dt);updateQuest();
+ if(state==="victory")persist();
+ if(Math.floor(clock)%10===0&&Math.floor(clock-dt)%10!==0)persist();
+}
+
+// ── Arte original: escenario por zonas, personajes y capas parallax ─────────
+function drawBackground(){
+ const z=zoneAt(camera+W/2),colors=zoneColors[z],g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,colors[0]);g.addColorStop(1,colors[1]);ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+ // Luna y estrellas en capas lentas.
+ ctx.fillStyle="#f3d9a1";ctx.beginPath();ctx.arc(770-camera*.025,90,38,0,Math.PI*2);ctx.fill();
+ for(let i=0;i<40;i++){const x=((i*197-camera*.09)%1060+1060)%1060,y=28+(i*83%220);ctx.fillStyle=i%4?"#f6e8c866":"#f2bd59";ctx.fillRect(x,y,i%4?2:3,i%4?2:3)}
+ ctx.globalAlpha=.38;for(let i=0;i<9;i++){const x=((i*161-camera*.18)%1200+1200)%1200-100;ctx.fillStyle=i%2?"#bca9a2":"#d4c29d";ctx.beginPath();ctx.ellipse(x,190+(i%3)*32,82,16,0,0,Math.PI*2);ctx.fill()}ctx.globalAlpha=1;
+ for(let i=0;i<10;i++){const wx=i*240-(camera*.32%240);ctx.fillStyle=i%2?"#222934":"#302a39";ctx.beginPath();ctx.moveTo(wx,418);ctx.lineTo(wx+92,290+(i%3)*30);ctx.lineTo(wx+216,418);ctx.closePath();ctx.fill()}
+ // Terreno continuo y cortes de ambiente en cada región.
+ ctx.fillStyle="#372f31";ctx.fillRect(0,floorY,W,H-floorY);ctx.fillStyle="#76644b";ctx.fillRect(0,floorY,W,8);
+ for(let x=0;x<W;x+=48){ctx.fillStyle="#c69d63";ctx.fillRect(x+((camera*.3)%48),floorY+20,20,3)}
+ for(let wz=0;wz<7;wz++){const sx=wz*zoneW-camera;if(sx>-150&&sx<W+150){
+  if(wz===0){for(let i=0;i<5;i++){const x=sx+80+i*165;ctx.fillStyle="#413b43";ctx.fillRect(x,floorY-90,85,90);ctx.fillStyle="#604c43";ctx.beginPath();ctx.moveTo(x-9,floorY-90);ctx.lineTo(x+42,floorY-135);ctx.lineTo(x+94,floorY-90);ctx.fill();ctx.fillStyle="#e5b760";ctx.fillRect(x+22,floorY-62,13,22)}}
+  if(wz===1||wz===2||wz===5){for(let i=0;i<5;i++){const x=sx+90+i*200;ctx.fillStyle=wz===5?"#203735":"#202c2e";ctx.fillRect(x,floorY-105,13,105);ctx.beginPath();ctx.ellipse(x+7,floorY-130,42,61,0,0,Math.PI*2);ctx.fill();if(wz===1&&i<3){const lamp=lamps[i];ctx.fillStyle=lamp&&save.lanterns.includes(lamp.x)?"#f6cc69":"#4d4848";ctx.beginPath();ctx.arc(x+5,floorY-90,9,0,Math.PI*2);ctx.fill()}}}
+  if(wz===1){ctx.fillStyle="#151b22";ctx.beginPath();ctx.arc(sx+760,floorY-8,56,Math.PI,0);ctx.lineTo(sx+816,floorY+4);ctx.lineTo(sx+704,floorY+4);ctx.closePath();ctx.fill();ctx.strokeStyle="#63534a";ctx.lineWidth=7;ctx.stroke()}
+  if(wz===2){for(let i=0;i<3;i++){const x=sx+110+i*250;ctx.fillStyle="#393542";ctx.fillRect(x,floorY-170,45,170);ctx.fillRect(x+57,floorY-220,52,220);ctx.fillStyle="#9f8050";ctx.fillRect(x+67,floorY-208,7,28)}}
+  if(wz===3){ctx.strokeStyle=save.bosses.includes("king")?"#b68b54":"#605453";ctx.lineWidth=8;ctx.beginPath();ctx.moveTo(sx+65,380);ctx.quadraticCurveTo(sx+340,490,sx+620,380);ctx.stroke();for(let x=sx+80;x<sx+630;x+=45){ctx.fillStyle="#a47c51";ctx.fillRect(x,392+Math.sin(x*.012)*12,35,12)}}
+  if(wz===4){for(let i=0;i<6;i++){const x=sx+55+i*155;ctx.fillStyle="#786044";ctx.beginPath();ctx.moveTo(x,floorY);ctx.lineTo(x+42,floorY-90-(i%3)*22);ctx.lineTo(x+85,floorY);ctx.fill()}}
+  if(wz===5){ctx.fillStyle="#303d38";ctx.fillRect(sx+80,floorY-145,210,145);ctx.fillRect(sx+105,floorY-192,42,48);ctx.fillRect(sx+205,floorY-182,24,38);ctx.strokeStyle="#b59b68";ctx.lineWidth=5;for(let i=0;i<4;i++){ctx.beginPath();ctx.arc(sx+115+i*45,floorY-150,20,0,Math.PI);ctx.stroke()}ctx.fillStyle=save.quest>=6?palette.gold:"#67726b";ctx.fillRect(sx+390,floorY-63,54,55);ctx.fillStyle="#1d2525";ctx.fillRect(sx+400,floorY-52,34,32);ctx.fillStyle="#e5b760";ctx.beginPath();ctx.arc(sx+417,floorY-36,8,0,Math.PI*2);ctx.fill()}
+  if(wz===6){ctx.fillStyle="#322c3c";ctx.fillRect(sx+90,floorY-175,170,175);ctx.fillStyle="#51445e";ctx.beginPath();ctx.moveTo(sx+70,floorY-175);ctx.lineTo(sx+175,floorY-250);ctx.lineTo(sx+280,floorY-175);ctx.fill()}
+ }}
+}
+function drawPlayer(){
+ const p=player;if(!p)return;if(p.iframes>0&&Math.floor(clock*18)%2===0)return;
+ ctx.save();ctx.translate(p.x-camera+p.w/2,p.y+p.h/2);if(p.face<0)ctx.scale(-1,1);
+ // Conserva al pequeño aviador original; bufanda y sombrero lo identifican.
+ ctx.fillStyle=palette.paper;ctx.beginPath();ctx.arc(0,-5,18,0,Math.PI*2);ctx.fill();ctx.lineWidth=3;ctx.strokeStyle=palette.ink;ctx.stroke();
+ ctx.fillStyle=palette.red;ctx.beginPath();ctx.roundRect(-18,-19,36,9,5);ctx.fill();ctx.stroke();
+ ctx.fillStyle=palette.ink;ctx.beginPath();ctx.ellipse(6,-5,2.4,4,0,0,Math.PI*2);ctx.fill();ctx.arc(12,2,2,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle="#e8a34c";ctx.beginPath();ctx.moveTo(12,-2);ctx.lineTo(26,3);ctx.lineTo(12,7);ctx.closePath();ctx.fill();ctx.strokeStyle=palette.ink;ctx.lineWidth=2;ctx.stroke();
+ ctx.fillStyle=palette.red;ctx.beginPath();ctx.moveTo(-14,9);ctx.lineTo(13,9);ctx.lineTo(7,19);ctx.lineTo(-16,17);ctx.fill();ctx.beginPath();ctx.moveTo(-12,15);ctx.lineTo(-20,25+Math.sin(p.anim)*3);ctx.lineTo(-7,19);ctx.fill();
+ ctx.fillStyle=palette.teal;ctx.beginPath();ctx.roundRect(-13,15,26,22,7);ctx.fill();ctx.lineWidth=3;ctx.strokeStyle=palette.ink;ctx.stroke();
+ ctx.fillStyle=palette.gold;ctx.beginPath();ctx.ellipse(-5,37,7,4,0,0,Math.PI*2);ctx.ellipse(9,37,7,4,0,0,Math.PI*2);ctx.fill();ctx.restore();
+}
+function drawNpc(n){
+ const x=n.x-camera;if(x<-70||x>W+70)return;
+ ctx.fillStyle=n.color;ctx.beginPath();ctx.ellipse(x,floorY-33,19,25,0,0,Math.PI*2);ctx.fill();ctx.lineWidth=3;ctx.strokeStyle=palette.ink;ctx.stroke();
+ ctx.fillStyle=palette.paper;ctx.beginPath();ctx.arc(x,floorY-62,18,0,Math.PI*2);ctx.fill();ctx.stroke();
+ ctx.fillStyle=palette.ink;ctx.beginPath();ctx.arc(x+6,floorY-63,2.5,0,Math.PI*2);ctx.fill();
+ if(Math.abs(player.x-n.x)<100)text("E",x,floorY-103,14,palette.gold);
+}
+function drawEnemy(e){
+ const x=e.x-camera;if(x<-60||x>W+60)return;
+ ctx.save();ctx.translate(x,e.y);ctx.fillStyle=e.flash>0?palette.white:({bat:"#7769a5",pumpkin:"#e47f43",robot:"#75998d",ghost:"#9fabc3",spider:"#42323c"})[e.type];
+ if(e.type==="bat"){ctx.beginPath();ctx.ellipse(18,15,17,13,0,0,Math.PI*2);ctx.fill();ctx.beginPath();ctx.moveTo(5,15);ctx.lineTo(-9,2+Math.sin(e.phase)*7);ctx.lineTo(0,23);ctx.fill();ctx.moveTo(29,15);ctx.lineTo(42,2-Math.sin(e.phase)*7);ctx.lineTo(36,24);ctx.fill()}
+ else if(e.type==="pumpkin"){ctx.beginPath();ctx.ellipse(18,18,18,16,0,0,Math.PI*2);ctx.fill();ctx.fillStyle="#32262b";ctx.beginPath();ctx.moveTo(9,14);ctx.lineTo(15,9);ctx.lineTo(16,18);ctx.fill();ctx.moveTo(22,9);ctx.lineTo(28,14);ctx.lineTo(22,18);ctx.fill()}
+ else if(e.type==="robot"){roundRect(1,2,34,29,6,ctx.fillStyle,null);ctx.fillStyle=palette.gold;ctx.fillRect(8,10,5,5);ctx.fillRect(23,10,5,5)}
+ else if(e.type==="ghost"){ctx.beginPath();ctx.arc(18,13,16,Math.PI,0);ctx.lineTo(34,30);ctx.lineTo(26,25);ctx.lineTo(18,31);ctx.lineTo(9,25);ctx.lineTo(2,30);ctx.closePath();ctx.fill();ctx.fillStyle=palette.ink;ctx.fillRect(10,12,3,5);ctx.fillRect(24,12,3,5)}
+ else{ctx.beginPath();ctx.arc(18,14,13,0,Math.PI*2);ctx.fill();ctx.strokeStyle=ctx.fillStyle;ctx.lineWidth=3;for(let i=-1;i<=1;i++){ctx.beginPath();ctx.moveTo(9,20+i*4);ctx.lineTo(1,28+i*4);ctx.moveTo(27,20+i*4);ctx.lineTo(35,28+i*4);ctx.stroke()}}
+ ctx.restore();
+}
+function drawBoss(b){
+ const x=b.x-camera,y=b.y;if(x<-250||x>W+200)return;
+ ctx.save();if(b.done)ctx.globalAlpha=1-b.defeat*.75;
+ if(b.id==="king"){
+  ctx.fillStyle=b.done?"#625869":"#11131c";ctx.beginPath();ctx.ellipse(x+76,y+90,68,78,0,0,Math.PI*2);ctx.fill();ctx.lineWidth=5;ctx.strokeStyle="#070910";ctx.stroke();
+  ctx.fillStyle="#403b59";ctx.beginPath();ctx.moveTo(x+30,y+50);ctx.lineTo(x+21,y+2);ctx.lineTo(x+53,y+28);ctx.lineTo(x+76,y-8);ctx.lineTo(x+99,y+29);ctx.lineTo(x+133,y);ctx.lineTo(x+123,y+55);ctx.closePath();ctx.fill();ctx.stroke();
+  ctx.fillStyle=palette.gold;ctx.beginPath();ctx.ellipse(x+50,y+75,14,8,0,0,Math.PI*2);ctx.ellipse(x+103,y+75,14,8,0,0,Math.PI*2);ctx.fill();ctx.fillStyle=palette.ink;ctx.fillRect(x+48,y+72,5,8);ctx.fillRect(x+101,y+72,5,8);
+  ctx.strokeStyle=palette.red;ctx.lineWidth=6;ctx.beginPath();ctx.arc(x+77,y+112,22,.15,Math.PI-.15);ctx.stroke();
+ }else{
+  ctx.strokeStyle="#1b272d";ctx.lineWidth=34;ctx.lineCap="round";ctx.beginPath();ctx.moveTo(x+165,y+137);ctx.bezierCurveTo(x+75,y+185,x+22,y+133,x+89,y+92);ctx.bezierCurveTo(x+145,y+57,x+38,y+25,x+20,y+85);ctx.stroke();
+  ctx.strokeStyle=b.done?"#669c86":"#62b9a2";ctx.lineWidth=24;ctx.beginPath();ctx.moveTo(x+165,y+137);ctx.bezierCurveTo(x+75,y+185,x+22,y+133,x+89,y+92);ctx.bezierCurveTo(x+145,y+57,x+38,y+25,x+20,y+85);ctx.stroke();
+  ctx.fillStyle="#62b9a2";ctx.beginPath();ctx.ellipse(x+22,y+82,34,27,-.55,0,Math.PI*2);ctx.fill();ctx.lineWidth=4;ctx.strokeStyle="#1b272d";ctx.stroke();ctx.fillStyle=palette.gold;ctx.beginPath();ctx.ellipse(x+13,y+74,7,10,0,0,Math.PI*2);ctx.fill();
+ }
+ if(b.active&&!b.done){roundRect(x-25,y-24,200,12,5,"#201b24",palette.paper,2);roundRect(x-22,y-21,194*b.hp/b.maxHp,6,3,b.hp/b.maxHp<.35?palette.red:palette.teal,null);text(b.name,x+76,y-37,13,palette.paper)}
+ ctx.restore();
+}
+function drawWorldObjects(){
+ for(const p of platforms){const x=p.x-camera;if(x>-220&&x<W+50){roundRect(x,p.y,p.w,p.h,5,"#705b47","#211d25",3);ctx.fillStyle="#c4a06b";ctx.fillRect(x+4,p.y+3,p.w-8,4)}}
+ for(const lamp of lamps){const x=lamp.x-camera;if(x>-30&&x<W+30){ctx.fillStyle="#302b30";ctx.fillRect(x-4,floorY-44,8,44);ctx.fillStyle=save.lanterns.includes(lamp.x)?palette.gold:"#6d6260";ctx.beginPath();ctx.arc(x,floorY-48,9,0,Math.PI*2);ctx.fill();if(save.lanterns.includes(lamp.x)){ctx.globalAlpha=.22;ctx.fillStyle=palette.gold;ctx.beginPath();ctx.arc(x,floorY-48,45,0,Math.PI*2);ctx.fill();ctx.globalAlpha=1}}}
+ for(const n of npcList)drawNpc(n);
+ for(const e of activeEnemies())drawEnemy(e);
+ for(const c of coins)if(!c.taken&&c.x>camera-30&&c.x<camera+W+30){ctx.fillStyle=palette.gold;ctx.beginPath();ctx.arc(c.x-camera,c.y+Math.sin(clock*4+c.x)*4,c.r,0,Math.PI*2);ctx.fill();ctx.strokeStyle=palette.paper;ctx.lineWidth=2;ctx.stroke();ctx.fillStyle="#87572d";ctx.fillRect(c.x-camera-2,c.y-5,4,10)}
+ for(const b of bosses)drawBoss(b);
+}
+
+// ── Interfaz: misión, corazones, minimapa, tienda, diálogo y pausa ──────────
+function drawMinimap(){
+ const x=760,y=75,w=178,h=26;roundRect(x,y,w,h,5,"#17151ad9",palette.paper,2);
+ for(let i=0;i<7;i++){ctx.fillStyle=zoneColors[i][1];ctx.fillRect(x+4+i*24,y+5,22,16);text(String(i+1),x+15+i*24,y+13,9,palette.paper)}
+ const px=x+4+clamp(player.x/worldW,0,1)*(w-8);ctx.fillStyle=palette.red;ctx.beginPath();ctx.arc(px,y+13,5,0,Math.PI*2);ctx.fill();
+ for(const lx of save.lanterns){ctx.fillStyle=palette.gold;ctx.fillRect(x+4+lx/worldW*(w-8),y+2,3,5)}
+ for(const b of bosses)if(!b.done){ctx.fillStyle=palette.paper;ctx.fillText("♠",x+4+b.x/worldW*(w-8),y+23)}
+}
+function drawHUD(){
+ roundRect(12,12,210,58,8,"#17151ad9",palette.paper,2);for(let i=0;i<player.maxHp;i++){ctx.fillStyle=i<player.hp?palette.red:"#594b4c";ctx.beginPath();ctx.arc(34+i*27,35,9,0,Math.PI*2);ctx.fill();ctx.strokeStyle=palette.paper;ctx.lineWidth=1.5;ctx.stroke()}
+ text(`◉ ${save.coins}`,35,57,15,palette.gold,"left");
+ roundRect(267,12,425,42,7,"#17151ad9","#b49d76",2);text(`OBJETIVO: ${questText[save.quest]||"¡Noche salvada!"}`,479,33,15,palette.paper);
+ text(zoneNames[zoneAt(player.x)],480,70,12,palette.gold);drawMinimap();
+ roundRect(888,12,29,29,7,"#17151ad9",palette.paper,2);text(paused?"▶":"Ⅱ",902,26,14,palette.paper);
+ roundRect(921,12,29,29,7,"#17151ad9",palette.paper,2);text(muted?"×":"♫",935,26,14,palette.paper);
+}
+function drawDialog(){
+ if(!dialog)return;
+ roundRect(95,390,770,112,12,"#19171deF",palette.gold,4);text(dialog.name,122,415,17,palette.gold,"left");
+ ctx.textAlign="left";ctx.textBaseline="top";ctx.fillStyle=palette.paper;ctx.font="17px Georgia,serif";ctx.fillText(dialog.full.slice(0,dialog.shown),122,441,710);text("E · continuar",816,480,12,"#c7b999");
+}
+function drawShop(){
+ if(!shopOpen)return;ctx.fillStyle="#101017c9";ctx.fillRect(0,0,W,H);roundRect(170,55,620,430,12,"#27232d",palette.gold,4);text("TALLER DE BRUNA",480,83,27,palette.gold);text(`Monedas: ${save.coins}     ·     toca una mejora para comprar`,480,111,14,palette.paper);
+ goods.forEach((g,i)=>{const x=195+(i%2)*300,y=138+Math.floor(i/2)*83,owned=g.id!=="potion"&&g.id!=="heart"&&save.upgrades[g.id];roundRect(x,y,270,70,8,owned?"#363441":"#343a36",owned?"#766d70":palette.teal,2);text(`${i+1}. ${g.label}`,x+12,y+20,15,palette.gold,"left");text(owned?"COMPRADO":`${g.price} monedas`,x+258,y+20,12,palette.paper,"right");text(g.desc,x+12,y+48,12,"#d1c5ae","left")});
+ text("Pulsa 1–7 o E para cerrar",480,458,13,palette.paper);
+}
+function drawPause(){
+ if(!paused)return;ctx.fillStyle="#111018bf";ctx.fillRect(0,0,W,H);roundRect(300,130,360,275,14,"#2c2832",palette.gold,4);
+ text("PAUSA",480,177,34,palette.gold);text("P · continuar",480,235,18,palette.paper);text("R · volver al último farol",480,280,17,palette.paper);text("N · volver al menú",480,325,17,palette.paper);text("M · sonido",480,367,14,palette.teal);
+}
+function drawMenu(){
+ ctx.fillStyle="#111018b8";ctx.fillRect(0,0,W,H);
+ if(showHow){roundRect(170,75,620,390,14,"#27232d",palette.gold,4);text("CÓMO JUGAR",480,111,30,palette.gold);["Mover: A/D o flechas · correr: Shift · saltar: Z","Disparar: X · apunta con flechas/WASD · dash: C","Interactuar: E cerca de personajes, faroles y objetos","Explora, reúne monedas y compra mejoras a Bruna.","Vence al Rey Sombra para abrir el puente."].forEach((s,i)=>text(s,480,180+i*45,16,palette.paper));text("Toca o pulsa una tecla para volver",480,420,14,palette.teal);return}
+ text("STARLING & THE",480,102,25,palette.gold);text("MIDNIGHT MENAGERIE",480,148,42,palette.paper);text("NOCHE DE ESTRELLAS · AVENTURA SEMIABIERTA",480,188,15,"#d1b99a");
+ roundRect(125,265,215,100,12,"#393047",palette.gold,4);roundRect(372,265,215,100,12,"#283d3d",palette.teal,4);roundRect(620,265,215,100,12,"#3e3430","#bd9664",4);
+ text("CONTINUAR",232,301,19,palette.gold);text("NUEVA PARTIDA",480,301,17,palette.teal);text("CÓMO JUGAR",728,301,18,palette.paper);
+ text("Enter / clic",232,337,13,palette.paper);text("Confirmar borrado",480,337,12,palette.paper);text("Ayuda",728,337,13,palette.paper);
+ text("Camina, corre, explora siete regiones y recupera las Estrellas Robadas.",480,415,16,palette.paper);
+ text(`Progreso guardado · ${save.coins} monedas · ${save.bosses.length}/2 jefes`,480,452,14,palette.gold);
+}
+function drawVictory(){
+ ctx.fillStyle="#111018c9";ctx.fillRect(0,0,W,H);text("¡LAS ESTRELLAS VUELVEN AL CIELO!",480,190,34,palette.gold);text("La noche recupera su música, y Starling vuelve a casa.",480,245,19,palette.paper);
+ text(`Tiempo: ${Math.floor(save.time/60)}:${String(Math.floor(save.time%60)).padStart(2,"0")}   ·   Monedas: ${save.coins}   ·   Caídas: ${save.deaths}`,480,305,19,palette.teal);text("Pulsa una tecla o toca para volver al menú",480,385,15,palette.paper);
+}
+function draw(){
+ ctx.save();drawBackground();
+ if(state==="menu"){drawMenu();ctx.restore();return}
+ if(state==="how"){drawMenu();ctx.restore();return}
+ drawWorldObjects();
+ for(const s of shots){const x=s.x-camera;ctx.fillStyle=s.charged?palette.teal:palette.gold;ctx.beginPath();ctx.arc(x,s.y,s.r,0,Math.PI*2);ctx.fill();ctx.strokeStyle=palette.white;ctx.lineWidth=1.5;ctx.stroke()}
+ for(const s of foeShots){ctx.fillStyle=s.type==="flame"?palette.red:s.type==="gear"?palette.gold:palette.violet;ctx.beginPath();ctx.arc(s.x-camera,s.y,s.r,0,Math.PI*2);ctx.fill();ctx.strokeStyle=palette.paper;ctx.lineWidth=2;ctx.stroke()}
+ for(const q of particles){ctx.globalAlpha=Math.max(0,q.life/q.max);ctx.fillStyle=q.color;ctx.beginPath();ctx.arc(q.x-camera,q.y,q.r,0,Math.PI*2);ctx.fill()}ctx.globalAlpha=1;
+ drawPlayer();drawHUD();
+ if(noticeTime>0){roundRect(260,87,440,36,8,"#17151add",palette.gold,2);text(notice,480,105,14,palette.gold)}
+ drawDialog();drawShop();drawPause();if(state==="victory")drawVictory();
+ // Viñeta suave de película.
+ const vg=ctx.createRadialGradient(W/2,H/2,150,W/2,H/2,600);vg.addColorStop(0,"#0000");vg.addColorStop(1,"#09071166");ctx.fillStyle=vg;ctx.fillRect(0,0,W,H);
+ ctx.restore();
+}
+
+// ── Entrada del juego y actualización del menú ──────────────────────────────
+canvas.addEventListener("pointerdown",e=>{
+ const r=canvas.getBoundingClientRect(),x=(e.clientX-r.left)*W/r.width,y=(e.clientY-r.top)*H/r.height;
+ if(state==="menu"){
+  audioCtx();if(showHow){showHow=false;return}
+  if(y>255&&y<375){if(x<355)beginGame();else if(x<610){if(confirm("¿Borrar todo el progreso y empezar una nueva partida?"))freshRun()}else showHow=true}
+  return;
+ }
+ if(state==="play"&&shopOpen&&y>=138&&y<430){const col=x<480?0:1,row=Math.floor((y-138)/83),index=row*2+col;if(index>=0&&index<goods.length)buy(goods[index]);return}
+ if(state==="play"&&x>W-60&&y<64){if(y<36)paused=!paused;else muted=!muted;return}
+ if(state==="victory")state="menu";
+});
+addEventListener("keydown",e=>{
+ if(state==="menu"&&showHow){showHow=false;return}
+ if(state==="menu"&&e.key.toLowerCase()==="n"&&confirm("¿Borrar todo el progreso y empezar una nueva partida?"))freshRun();
+ if(state==="victory"){state="menu";return}
+ if(paused){const k=e.key.toLowerCase();if(k==="r"){player.x=save.lastLantern;player.y=floorY-player.h;player.hp=player.maxHp;paused=false;foeShots=[]}if(k==="n"){paused=false;state="menu"}}
+ if(shopOpen&&/^[1-7]$/.test(e.key)){buy(goods[Number(e.key)-1]);e.preventDefault()}
+});
+function frame(t){const dt=Math.min(.033,(t-last)/1000||0);last=t;
+ if(state==="play"&&!paused)update(dt);
+ // Mantener el mundo animado en el menú, sin asignar entidades ni recursos por frame.
+ if(state==="menu")clock+=dt;
+ draw();requestAnimationFrame(frame);
+}
+draw();requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
